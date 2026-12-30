@@ -1,6 +1,6 @@
 // Service worker: guarda solo el "marco" de la app (logo, íconos, página).
 // Los datos NO pasan por aquí: van directo a Google (Apps Script + Sheets).
-const CACHE = 'rendiciones-v1';
+const CACHE = 'rendiciones-v2';
 const ARCHIVOS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './favicon.png'];
 
 self.addEventListener('install', e => {

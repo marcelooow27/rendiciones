@@ -18,6 +18,16 @@
   .camion { font-size:30px; animation:mover 0.9s ease-in-out infinite; }
   @keyframes mover { 0%,100% { transform:translateX(-12px); } 50% { transform:translateX(12px); } }
   button { background:#C8102E; color:#fff; border:0; border-radius:8px; padding:12px 22px; font-size:16px; font-weight:600; }
+  #cam { position:fixed; inset:0; background:#000; z-index:10; }
+  #cam video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  #cam .arriba { position:absolute; top:0; left:0; right:0; display:flex; justify-content:space-between; gap:10px; padding:calc(14px + env(safe-area-inset-top)) 14px 24px; background:linear-gradient(#000a,#0000); }
+  #cam .arriba button { background:#0009; border:1px solid #fff6; border-radius:24px; padding:12px 18px; font-size:15px; }
+  #cam .arriba button.on { background:#fff; color:#222; }
+  #cam .abajo { position:absolute; left:0; right:0; bottom:0; padding:30px 0 calc(84px + env(safe-area-inset-bottom)); text-align:center; color:#fff; font-size:14px; background:linear-gradient(#0000,#000a); }
+  #cam .abajo p { margin:0 20px 16px; text-shadow:0 1px 3px #000; }
+  #disparar { width:84px; height:84px; border-radius:50%; padding:0; background:#fff; border:6px solid #C8102E; box-shadow:0 0 0 4px #fff9; }
+  #disparar:active { background:#ddd; }
+  #disparar:disabled { opacity:.4; }
   .oculto { display:none !important; }
 </style>
 </head>
@@ -37,6 +47,12 @@
 
   <iframe id="app" class="oculto" title="Rendición de gastos"
     allow="camera; clipboard-write; fullscreen"></iframe>
+
+  <div id="cam" class="oculto">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="arriba"><button id="camCerrar" type="button">✕ Cancelar</button><button id="camLuz" type="button" class="oculto">🔦 Luz</button></div>
+    <div class="abajo"><p>Acerca el comprobante hasta que se lean el monto y la fecha</p><button id="disparar" type="button" aria-label="Tomar foto"></button></div>
+  </div>
 
 <script>
   // URL de la app publicada en Google Apps Script (la misma que se usa en el navegador).
@@ -61,6 +77,70 @@
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
   }
   iniciar();
+
+  /* ===== Cámara propia =====
+   * La app (dentro del iframe) pide la foto y aquí se toma sin salir a la cámara del teléfono:
+   * Android no cierra la app y no hay pantalla de "Aceptar". Al tocar el disparador la foto vuelve sola al formulario. */
+  (function () {
+    var ORIGEN = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/, MAX = 1920;
+    var cam = document.getElementById('cam'), video = document.getElementById('video'), disparar = document.getElementById('disparar'), luz = document.getElementById('camLuz');
+    var pedido = null, stream = null;
+
+    // Solo se atiende a la app cargada en nuestro iframe
+    function esLaApp(e) {
+      if (!ORIGEN.test(e.origin) || !e.source) return false;
+      for (var w = e.source, i = 0; i < 5; i++) { if (w === app.contentWindow) return true; if (w === w.parent) return false; w = w.parent; }
+      return false;
+    }
+    function responder(m) { if (pedido) pedido.w.postMessage(Object.assign({ rg: 'foto', id: pedido.id }, m), pedido.o); }
+    function apagar() { if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; video.srcObject = null; }
+    function cerrar() { apagar(); cam.classList.add('oculto'); pedido = null; if (history.state && history.state.cam) history.back(); }
+
+    function encender() {
+      disparar.disabled = true; luz.classList.add('oculto'); luz.classList.remove('on');
+      return navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } } }).then(function (s) {
+        if (!pedido) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+        stream = s; video.srcObject = s;
+        var t = s.getVideoTracks()[0], c = t.getCapabilities ? t.getCapabilities() : {};
+        if (c.torch) luz.classList.remove('oculto');
+        if (c.focusMode && c.focusMode.indexOf('continuous') >= 0) t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {});
+      });
+    }
+    function abrir(e) {
+      if (pedido) return;
+      pedido = { w: e.source, o: e.origin, id: e.data.id };
+      cam.classList.remove('oculto');
+      history.pushState({ cam: 1 }, '');
+      encender().catch(function (x) { responder({ error: x && x.name === 'NotAllowedError' ? 'permiso' : 'camara' }); cerrar(); });
+    }
+    video.addEventListener('playing', function () { disparar.disabled = false; });
+    disparar.addEventListener('click', function () {
+      if (!stream || !video.videoWidth) return;
+      disparar.disabled = true;
+      var w = video.videoWidth, h = video.videoHeight, k = Math.min(1, MAX / Math.max(w, h)), c = document.createElement('canvas');
+      c.width = Math.round(w * k); c.height = Math.round(h * k);
+      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+      responder({ data: c.toDataURL('image/jpeg', 0.85) });
+      if (navigator.vibrate) navigator.vibrate(40);
+      cerrar();
+    });
+    luz.addEventListener('click', function () {
+      var on = !luz.classList.contains('on');
+      if (stream) stream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] }).then(function () { luz.classList.toggle('on', on); }).catch(function () {});
+    });
+    function cancelar() { responder({ cancelada: true }); cerrar(); }
+    document.getElementById('camCerrar').addEventListener('click', cancelar);
+    window.addEventListener('popstate', function () { if (pedido) cancelar(); }); // botón retroceder: vuelve al formulario
+    document.addEventListener('visibilitychange', function () {
+      if (!pedido) return;
+      if (document.hidden) apagar(); else encender().catch(cancelar);
+    });
+    window.addEventListener('message', function (e) {
+      if (!e.data || !e.data.rg || !esLaApp(e)) return;
+      if (e.data.rg === 'hola' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) e.source.postMessage({ rg: 'camara' }, e.origin);
+      if (e.data.rg === 'tomar') abrir(e);
+    });
+  })();
 </script>
 </body>
 </html>
